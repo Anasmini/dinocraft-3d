@@ -135,7 +135,7 @@ function toBufferGeometry(buf: GeometryBuffers): THREE.BufferGeometry {
   return geo;
 }
 
-const MAX_BLOCK_POINT_LIGHTS = 10;
+const MAX_BLOCK_POINT_LIGHTS = 3;
 
 /**
  * Creates a crisp wireframe highlight box for the targeted voxel block.

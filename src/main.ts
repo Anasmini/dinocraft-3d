@@ -21,17 +21,59 @@ const appEl = document.getElementById('app') ?? document.body;
 // ---------------------------------------------------------------------------
 // 1. Renderer, Scene, Camera, Lighting
 // ---------------------------------------------------------------------------
-const renderer = new THREE.WebGLRenderer({
-  antialias: true,
-  powerPreference: 'high-performance',
-});
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+function showRenderError(message: string): void {
+  let banner = appEl.querySelector<HTMLElement>('.dc-error-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.className = 'dc-error-banner';
+    const card = document.createElement('div');
+    card.className = 'dc-error-card';
+    banner.appendChild(card);
+    appEl.appendChild(banner);
+  }
+  const card = banner.querySelector<HTMLElement>('.dc-error-card');
+  if (card) card.textContent = message;
+}
+
+function createSafeRenderer(): THREE.WebGLRenderer {
+  const attempts: THREE.WebGLRendererParameters[] = [
+    { antialias: true, powerPreference: 'high-performance' },
+    { antialias: false, powerPreference: 'default' },
+    { antialias: false },
+  ];
+  let lastErr: unknown = null;
+  for (const params of attempts) {
+    try {
+      return new THREE.WebGLRenderer(params);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  showRenderError(
+    `WebGL could not initialize in this view: ${
+      lastErr instanceof Error ? lastErr.message : String(lastErr)
+    }`
+  );
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+const isTouchCapable =
+  'ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0;
+
+const renderer = createSafeRenderer();
+renderer.setClearColor(0x6dc7ff, 1);
+renderer.shadowMap.enabled = !isTouchCapable;
+if (renderer.shadowMap.enabled) {
+  renderer.shadowMap.type = THREE.BasicShadowMap;
+}
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 appEl.appendChild(renderer.domElement);
+
+renderer.domElement.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  showRenderError('WebGL context lost — tap or reload view to resume 3D.');
+});
 
 const scene = new THREE.Scene();
 const skyColor = new THREE.Color(0x6dc7ff);
@@ -40,12 +82,40 @@ scene.background = skyColor;
 const fog = new THREE.FogExp2(0xa9ddff, 0.015);
 scene.fog = fog;
 
-const camera = new THREE.PerspectiveCamera(
-  72,
-  window.innerWidth / Math.max(1, window.innerHeight),
-  0.1,
-  180
-);
+const camera = new THREE.PerspectiveCamera(72, 1, 0.1, 180);
+
+let lastRenderW = 0;
+let lastRenderH = 0;
+
+function syncRendererSize(): void {
+  const w = Math.max(
+    1,
+    Math.floor(
+      appEl.clientWidth ||
+        window.innerWidth ||
+        document.documentElement.clientWidth ||
+        360
+    )
+  );
+  const h = Math.max(
+    1,
+    Math.floor(
+      appEl.clientHeight ||
+        window.innerHeight ||
+        document.documentElement.clientHeight ||
+        480
+    )
+  );
+  if (w === lastRenderW && h === lastRenderH) return;
+  lastRenderW = w;
+  lastRenderH = h;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(w, h, false);
+}
+
+syncRendererSize();
 
 const sunLight = new THREE.DirectionalLight(0xfff6e0, 1.25);
 sunLight.castShadow = true;
@@ -839,133 +909,154 @@ function updateAtmosphere(): void {
 // ---------------------------------------------------------------------------
 // 5. Resize & Main Game Loop
 // ---------------------------------------------------------------------------
-window.addEventListener('resize', () => {
-  const w = window.innerWidth;
-  const h = Math.max(1, window.innerHeight);
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(w, h);
-});
+window.addEventListener('resize', syncRendererSize);
+if (typeof ResizeObserver !== 'undefined') {
+  const ro = new ResizeObserver(() => syncRendererSize());
+  ro.observe(appEl);
+}
+
+// Render initial frame immediately so WebView shows the 3D world without delay
+try {
+  syncRendererSize();
+  updateAtmosphere();
+  updateCamera(0);
+  renderer.render(scene, camera);
+} catch (err) {
+  showRenderError(
+    `3D render error: ${err instanceof Error ? err.message : String(err)}`
+  );
+}
 
 let lastFrameTime = performance.now();
+let loopErrorShown = false;
 
 function tick(now: number): void {
   requestAnimationFrame(tick);
 
-  const dt = Math.min(0.1, Math.max(0, (now - lastFrameTime) / 1000));
-  lastFrameTime = now;
+  try {
+    syncRendererSize();
 
-  updateLockHintVisibility();
+    const dt = Math.min(0.1, Math.max(0, (now - lastFrameTime) / 1000));
+    lastFrameTime = now;
 
-  const input = controls.consumeInput();
-  const uiPaused = isDead || hud.isCraftingOpen();
+    updateLockHintVisibility();
 
-  if (!uiPaused) {
-    player.update(dt, input, world);
+    const input = controls.consumeInput();
+    const uiPaused = isDead || hud.isCraftingOpen();
 
-    // Sync mounted dino orientation & velocity so its 3D mesh faces forward and animates
-    const mountedDino = dinos.getMountedDino();
-    if (mountedDino) {
-      mountedDino.position.x = player.position.x;
-      mountedDino.position.y = player.position.y;
-      mountedDino.position.z = player.position.z;
-      mountedDino.yaw = player.yaw + Math.PI;
-      mountedDino.velocity.x = player.velocity.x;
-      mountedDino.velocity.y = player.velocity.y;
-      mountedDino.velocity.z = player.velocity.z;
-    }
+    if (!uiPaused) {
+      player.update(dt, input, world);
 
-    const nearCampfire = isNearCampfire(player.position);
-    const isMoving = Math.hypot(input.moveX, input.moveZ) > 0.1;
-    const survivalRes = survival.update(dt, {
-      isSprinting: input.sprint && isMoving,
-      nearCampfire,
-      isMounted: Boolean(mountedDino),
-    });
+      // Sync mounted dino orientation & velocity so its 3D mesh faces forward and animates
+      const mountedDino = dinos.getMountedDino();
+      if (mountedDino) {
+        mountedDino.position.x = player.position.x;
+        mountedDino.position.y = player.position.y;
+        mountedDino.position.z = player.position.z;
+        mountedDino.yaw = player.yaw + Math.PI;
+        mountedDino.velocity.x = player.velocity.x;
+        mountedDino.velocity.y = player.velocity.y;
+        mountedDino.velocity.z = player.velocity.z;
+      }
 
-    if (survivalRes.nightStarted) {
-      hud.showToast(
-        '🌙 Night falls... Raptors prowl further in the dark!',
-        'warning',
-        4000
+      const nearCampfire = isNearCampfire(player.position);
+      const isMoving = Math.hypot(input.moveX, input.moveZ) > 0.1;
+      const survivalRes = survival.update(dt, {
+        isSprinting: input.sprint && isMoving,
+        nearCampfire,
+        isMounted: Boolean(mountedDino),
+      });
+
+      if (survivalRes.nightStarted) {
+        hud.showToast(
+          '🌙 Night falls... Raptors prowl further in the dark!',
+          'warning',
+          4000
+        );
+      } else if (survivalRes.dayStarted) {
+        hud.showToast(`☀️ Dawn of Day ${survival.stats.dayCount}!`, 'info', 3200);
+      }
+
+      dinos.update(
+        dt,
+        player.position,
+        survival.stats.isNight,
+        isWorldSolid,
+        getDinoGroundY,
+        (amount, attacker) => {
+          if (isDead) return;
+          const dmg = mountedDino ? Math.max(1, Math.round(amount * 0.75)) : amount;
+          survival.takeDamage(dmg);
+          damageFlashTimer = 0.22;
+          if (now - lastDamageToastAt > 1400) {
+            lastDamageToastAt = now;
+            hud.showToast(
+              `⚔️ Attacked by ${attacker.name}! -${dmg} HP`,
+              'danger',
+              2000
+            );
+          }
+        }
       );
-    } else if (survivalRes.dayStarted) {
-      hud.showToast(`☀️ Dawn of Day ${survival.stats.dayCount}!`, 'info', 3200);
-    }
 
-    dinos.update(
-      dt,
-      player.position,
-      survival.stats.isNight,
-      isWorldSolid,
-      getDinoGroundY,
-      (amount, attacker) => {
-        if (isDead) return;
-        const dmg = mountedDino ? Math.max(1, Math.round(amount * 0.75)) : amount;
-        survival.takeDamage(dmg);
-        damageFlashTimer = 0.22;
-        if (now - lastDamageToastAt > 1400) {
-          lastDamageToastAt = now;
-          hud.showToast(
-            `⚔️ Attacked by ${attacker.name}! -${dmg} HP`,
-            'danger',
-            2000
-          );
+      if (survival.stats.health <= 0 && !isDead) {
+        isDead = true;
+        dismountIfMounted(false);
+        controls.resetInputs();
+        hud.setGameOver(true);
+        document.body.classList.add('dc-modal-open');
+        exitPointerLockIfActive();
+      }
+
+      updateCamera(dt);
+      currentTarget = updateRaycastTarget();
+
+      if (!isDead) {
+        if (input.primaryPressed) {
+          handlePrimaryAction(currentTarget);
+          currentTarget = updateRaycastTarget();
+        }
+        if (input.secondaryPressed) {
+          handleSecondaryAction(currentTarget);
+          currentTarget = updateRaycastTarget();
         }
       }
-    );
 
-    if (survival.stats.health <= 0 && !isDead) {
-      isDead = true;
-      dismountIfMounted(false);
-      controls.resetInputs();
-      hud.setGameOver(true);
-      document.body.classList.add('dc-modal-open');
-      exitPointerLockIfActive();
+      const targetedDino =
+        currentTarget.kind === 'dino' && currentTarget.dinoId
+          ? dinos.getDinoById(currentTarget.dinoId) ?? null
+          : null;
+      hud.updateTarget(
+        currentTarget,
+        targetedDino,
+        inventory.getSelectedItem(),
+        dinos.getMountedDino()
+      );
+    } else {
+      updateCamera(dt);
     }
 
-    updateCamera(dt);
-    currentTarget = updateRaycastTarget();
-
-    if (!isDead) {
-      if (input.primaryPressed) {
-        handlePrimaryAction(currentTarget);
-        currentTarget = updateRaycastTarget();
-      }
-      if (input.secondaryPressed) {
-        handleSecondaryAction(currentTarget);
-        currentTarget = updateRaycastTarget();
-      }
+    if (damageFlashTimer > 0) {
+      damageFlashTimer = Math.max(0, damageFlashTimer - dt);
+      damageFlashEl.classList.toggle('active', damageFlashTimer > 0);
+    } else {
+      damageFlashEl.classList.remove('active');
     }
 
-    const targetedDino =
-      currentTarget.kind === 'dino' && currentTarget.dinoId
-        ? dinos.getDinoById(currentTarget.dinoId) ?? null
-        : null;
-    hud.updateTarget(
-      currentTarget,
-      targetedDino,
-      inventory.getSelectedItem(),
-      dinos.getMountedDino()
-    );
-  } else {
-    updateCamera(dt);
+    hud.updateSurvival(survival.stats);
+    dinos.syncMeshes(scene);
+    worldMesh.rebuildIfDirty(world, scene);
+    updateAtmosphere();
+
+    renderer.render(scene, camera);
+  } catch (err) {
+    if (!loopErrorShown) {
+      loopErrorShown = true;
+      showRenderError(
+        `Game loop error: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
-
-  if (damageFlashTimer > 0) {
-    damageFlashTimer = Math.max(0, damageFlashTimer - dt);
-    damageFlashEl.classList.toggle('active', damageFlashTimer > 0);
-  } else {
-    damageFlashEl.classList.remove('active');
-  }
-
-  hud.updateSurvival(survival.stats);
-  dinos.syncMeshes(scene);
-  worldMesh.rebuildIfDirty(world, scene);
-  updateAtmosphere();
-
-  renderer.render(scene, camera);
 }
 
 requestAnimationFrame(tick);
