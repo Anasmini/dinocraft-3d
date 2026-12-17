@@ -35,6 +35,18 @@ function showRenderError(message: string): void {
   if (card) card.textContent = message;
 }
 
+window.addEventListener('error', (e) => {
+  showRenderError(`Runtime error: ${e.message || String(e.error)}`);
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+  showRenderError(
+    `Async error: ${
+      e.reason instanceof Error ? e.reason.message : String(e.reason)
+    }`
+  );
+});
+
 function createSafeRenderer(): THREE.WebGLRenderer {
   const attempts: THREE.WebGLRendererParameters[] = [
     { antialias: true, powerPreference: 'high-performance' },
@@ -320,6 +332,28 @@ if (helpPillEl) {
     'WASD Move · Click Mine/Hit · Right-Click Place/Feed · F Mount · E/C Craft';
 }
 
+// Damage flash overlay (created before InputController so callbacks never hit TDZ)
+const damageFlashEl = document.createElement('div');
+damageFlashEl.className = 'dc-damage-flash';
+appEl.appendChild(damageFlashEl);
+
+// Subtle desktop pointer-lock prompt
+const lockHintEl = document.createElement('div');
+lockHintEl.className = 'dc-lock-hint';
+lockHintEl.textContent = 'Click view to lock mouse & play · Esc to pause';
+appEl.appendChild(lockHintEl);
+
+let controlsReady = false;
+
+function updateLockHintVisibility(touchOverride?: boolean): void {
+  const touchVisible =
+    touchOverride ?? (controlsReady ? controls.isTouchControlsVisible() : false);
+  const pointerLocked = controlsReady ? controls.isPointerLocked() : false;
+  const hide =
+    touchVisible || pointerLocked || hud.isCraftingOpen() || isDead;
+  lockHintEl.classList.toggle('hidden', hide);
+}
+
 const controls = new InputController({
   canvas: renderer.domElement,
   container: appEl,
@@ -363,9 +397,10 @@ const controls = new InputController({
   },
   onTouchVisibilityChange: (visible) => {
     document.body.classList.toggle('dc-touch-active', visible);
-    updateLockHintVisibility();
+    updateLockHintVisibility(visible);
   },
 });
+controlsReady = true;
 
 document.body.classList.toggle(
   'dc-touch-active',
@@ -391,27 +426,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Damage flash overlay
-const damageFlashEl = document.createElement('div');
-damageFlashEl.className = 'dc-damage-flash';
-appEl.appendChild(damageFlashEl);
-
-// Subtle desktop pointer-lock prompt
-const lockHintEl = document.createElement('div');
-lockHintEl.className = 'dc-lock-hint';
-lockHintEl.textContent = 'Click view to lock mouse & play · Esc to pause';
-appEl.appendChild(lockHintEl);
-
-function updateLockHintVisibility(): void {
-  const hide =
-    controls.isTouchControlsVisible() ||
-    controls.isPointerLocked() ||
-    hud.isCraftingOpen() ||
-    isDead;
-  lockHintEl.classList.toggle('hidden', hide);
-}
-
-document.addEventListener('pointerlockchange', updateLockHintVisibility);
+document.addEventListener('pointerlockchange', () => updateLockHintVisibility());
 
 // Dismissible quick-tip welcome banner
 const welcomeBanner = document.createElement('div');
